@@ -2,15 +2,55 @@
   "config": {
     "abort": {
       "already_configured": "VeSync account is already configured",
+      "mfa_expired": "The verification request expired, please start again",
+      "send_code_failed": "Failed to send the verification code by email",
       "unique_id_mismatch": "The account you are trying to use is different from the one configured",
       "wrong_account": "The account you are trying to re-authenticate is different from the one configured"
     },
     "error": {
       "api_response_error": "API response error",
+      "code_expired": "The verification code expired",
       "invalid_auth": "[%key:common::config_flow::error::invalid_auth%]",
+      "invalid_code": "Invalid verification code",
       "server_error": "Server error occurred"
     },
     "step": {
+      "mfa": {
+        "description": "Your VeSync account uses two-factor authentication. Choose how to verify this login.",
+        "menu_options": {
+          "mfa_backup_code": "Backup code",
+          "mfa_email": "Code sent by email",
+          "mfa_otp": "Authenticator app"
+        },
+        "title": "Two-factor authentication"
+      },
+      "mfa_backup_code": {
+        "data": {
+          "code": "Backup code"
+        },
+        "data_description": {
+          "code": "One of the backup codes VeSync gave you when you enabled two-factor authentication"
+        },
+        "title": "[%key:component::vesync::config::step::mfa::title%]"
+      },
+      "mfa_email": {
+        "data": {
+          "code": "[%key:component::vesync::config::step::mfa_otp::data::code%]"
+        },
+        "data_description": {
+          "code": "The code VeSync sent to the email address of your account"
+        },
+        "title": "[%key:component::vesync::config::step::mfa::title%]"
+      },
+      "mfa_otp": {
+        "data": {
+          "code": "Verification code"
+        },
+        "data_description": {
+          "code": "The code shown for VeSync in your authenticator app"
+        },
+        "title": "[%key:component::vesync::config::step::mfa::title%]"
+      },
       "reauth_confirm": {
         "data": {
           "password": "[%key:common::config_flow::data::password%]",
@@ -42,7 +82,7 @@
           "password": "Password associated with your VeSync account",
           "username": "Email address associated with your VeSync account"
         },
-        "description": "Enter the account used in the vesync app. 2FA is not supported and must be disabled.",
+        "description": "Enter the account used in the VeSync app.",
         "title": "Enter username and password"
       }
     }

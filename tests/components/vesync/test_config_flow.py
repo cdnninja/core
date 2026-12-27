@@ -1,15 +1,26 @@
 """Test for vesync config flow."""
 
-from unittest.mock import PropertyMock, patch
+from collections.abc import Iterator
+from unittest.mock import AsyncMock, PropertyMock, patch
 
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
-from pyvesync.utils.errors import VeSyncLoginError, VeSyncServerError
+from pyvesync.const import TwoFactorAuthMethod
+from pyvesync.utils.errors import (
+    ResponseInfo,
+    TwoFactorChallenge,
+    VeSyncError,
+    VeSyncLoginError,
+    VeSyncServerError,
+    VeSyncTwoFactorError,
+    VeSyncTwoFactorRequiredError,
+)
 
 from homeassistant.components.vesync import DOMAIN
 from homeassistant.components.vesync.const import CONF_ACCOUNT_ID, CONF_REGION
 from homeassistant.config_entries import SOURCE_DHCP, SOURCE_USER, ConfigEntryState
 from homeassistant.const import (
+    CONF_CODE,
     CONF_COUNTRY_CODE,
     CONF_PASSWORD,
     CONF_TOKEN,
@@ -409,3 +420,306 @@ async def test_reconfigure_flow_unmigrated_entry_wrong_account(
     mock_login.assert_not_called()
     assert entry.unique_id is None
     assert entry.data == {CONF_USERNAME: "user", CONF_PASSWORD: "pass"}
+
+
+def _two_factor_required(
+    *methods: TwoFactorAuthMethod,
+) -> VeSyncTwoFactorRequiredError:
+    """Return the error login raises when VeSync asks for a second factor."""
+    return VeSyncTwoFactorRequiredError(
+        TwoFactorChallenge(biz_token="BIZTOKEN", methods=methods, email="user")
+    )
+
+
+def _two_factor_error(name: str) -> VeSyncTwoFactorError:
+    """Return the error VeSync raises when it rejects a verification code."""
+    return VeSyncTwoFactorError(
+        ResponseInfo(name=name, error_type="two_factor_error", message=name)
+    )
+
+
+@pytest.fixture
+def mock_complete_2fa_login() -> Iterator[AsyncMock]:
+    """Mock completing a two-factor login."""
+    with patch(
+        "pyvesync.vesync.VeSync.complete_2fa_login", return_value=True
+    ) as mock_complete:
+        yield mock_complete
+
+
+@pytest.fixture(autouse=True)
+def mock_set_device_trust() -> Iterator[AsyncMock]:
+    """Mock trusting Home Assistant as a login device."""
+    with patch(
+        "pyvesync.vesync.VeSync.set_device_trust", return_value=True
+    ) as mock_trust:
+        yield mock_trust
+
+
+@pytest.fixture
+def mock_send_2fa_email_code() -> Iterator[AsyncMock]:
+    """Mock sending a two-factor code by email."""
+    with patch(
+        "pyvesync.vesync.VeSync.send_2fa_email_code", return_value="user"
+    ) as mock_send:
+        yield mock_send
+
+
+@pytest.mark.parametrize(
+    ("method", "step_id", "email_sent"),
+    [
+        pytest.param(TwoFactorAuthMethod.OTP, "mfa_otp", False, id="otp"),
+        pytest.param(TwoFactorAuthMethod.EMAIL, "mfa_email", True, id="email"),
+        pytest.param(
+            TwoFactorAuthMethod.BACKUP_CODE, "mfa_backup_code", False, id="backup"
+        ),
+    ],
+)
+@pytest.mark.usefixtures("mock_setup_entry")
+async def test_mfa_single_method(
+    hass: HomeAssistant,
+    mock_complete_2fa_login: AsyncMock,
+    mock_set_device_trust: AsyncMock,
+    mock_send_2fa_email_code: AsyncMock,
+    method: TwoFactorAuthMethod,
+    step_id: str,
+    email_sent: bool,
+) -> None:
+    """Test the flow asks for the code of the only method VeSync offers."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch(
+        "pyvesync.vesync.VeSync.login", side_effect=_two_factor_required(method)
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == step_id
+    assert mock_send_2fa_email_code.called is email_sent
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CODE: "123456"}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {
+        CONF_USERNAME: "user",
+        CONF_PASSWORD: "pass",
+        **CREDENTIALS,
+    }
+    assert result["result"].unique_id == "TESTACCOUNTID"
+    mock_complete_2fa_login.assert_awaited_once_with("123456", method)
+    mock_set_device_trust.assert_awaited_once_with()
+
+
+@pytest.mark.usefixtures("mock_setup_entry")
+async def test_mfa_menu(
+    hass: HomeAssistant,
+    mock_complete_2fa_login: AsyncMock,
+    mock_send_2fa_email_code: AsyncMock,
+) -> None:
+    """Test the user picks a method when VeSync offers more than one."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch(
+        "pyvesync.vesync.VeSync.login",
+        side_effect=_two_factor_required(
+            TwoFactorAuthMethod.OTP,
+            TwoFactorAuthMethod.EMAIL,
+            TwoFactorAuthMethod.BACKUP_CODE,
+        ),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+        )
+
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "mfa"
+    assert result["menu_options"] == ["mfa_otp", "mfa_email", "mfa_backup_code"]
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "mfa_email"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "mfa_email"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CODE: "123456"}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "TESTACCOUNTID"
+    # The code is sent once, not again when the form is submitted
+    mock_send_2fa_email_code.assert_awaited_once()
+    mock_complete_2fa_login.assert_awaited_once_with(
+        "123456", TwoFactorAuthMethod.EMAIL
+    )
+
+
+@pytest.mark.parametrize(
+    ("side_effect", "error"),
+    [
+        pytest.param(
+            _two_factor_error("TFA_VERIFICATION_CODE_NOT_MATCH"),
+            "invalid_code",
+            id="invalid_code",
+        ),
+        pytest.param(
+            _two_factor_error("ACCOUNT_VERIFICATION_CODE_EXPIRED"),
+            "code_expired",
+            id="code_expired",
+        ),
+        pytest.param(VeSyncLoginError("Mock error"), "invalid_auth", id="login"),
+        pytest.param(VeSyncServerError("Mock error"), "server_error", id="server"),
+    ],
+)
+@pytest.mark.usefixtures("mock_setup_entry")
+async def test_mfa_code_errors(
+    hass: HomeAssistant,
+    mock_complete_2fa_login: AsyncMock,
+    side_effect: VeSyncError,
+    error: str,
+) -> None:
+    """Test the flow recovers from a rejected verification code."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch(
+        "pyvesync.vesync.VeSync.login",
+        side_effect=_two_factor_required(TwoFactorAuthMethod.OTP),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+        )
+
+    mock_complete_2fa_login.side_effect = side_effect
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CODE: "000000"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "mfa_otp"
+    assert result["errors"] == {"base": error}
+
+    mock_complete_2fa_login.side_effect = None
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CODE: "123456"}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "TESTACCOUNTID"
+
+
+@pytest.mark.usefixtures("mock_setup_entry", "mock_complete_2fa_login")
+async def test_mfa_trust_device_failed(
+    hass: HomeAssistant, mock_set_device_trust: AsyncMock
+) -> None:
+    """Test the login completes when Home Assistant can't be trusted."""
+    mock_set_device_trust.side_effect = VeSyncServerError("Mock error")
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch(
+        "pyvesync.vesync.VeSync.login",
+        side_effect=_two_factor_required(TwoFactorAuthMethod.OTP),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+        )
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CODE: "123456"}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "TESTACCOUNTID"
+    assert result["data"] == {
+        CONF_USERNAME: "user",
+        CONF_PASSWORD: "pass",
+        **CREDENTIALS,
+    }
+
+
+async def test_mfa_challenge_expired(
+    hass: HomeAssistant, mock_complete_2fa_login: AsyncMock
+) -> None:
+    """Test the flow aborts when the verification request expired."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch(
+        "pyvesync.vesync.VeSync.login",
+        side_effect=_two_factor_required(TwoFactorAuthMethod.OTP),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+        )
+
+    mock_complete_2fa_login.side_effect = _two_factor_error("BIZ_TOKEN_EXPIRED")
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CODE: "123456"}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "mfa_expired"
+
+
+async def test_mfa_send_email_code_failed(
+    hass: HomeAssistant, mock_send_2fa_email_code: AsyncMock
+) -> None:
+    """Test the flow aborts when the code can't be sent by email."""
+    mock_send_2fa_email_code.side_effect = VeSyncServerError("Mock error")
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch(
+        "pyvesync.vesync.VeSync.login",
+        side_effect=_two_factor_required(TwoFactorAuthMethod.EMAIL),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user", CONF_PASSWORD: "pass"},
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "send_code_failed"
+
+
+@pytest.mark.usefixtures("mock_setup_entry", "mock_complete_2fa_login")
+async def test_reauth_flow_mfa(
+    hass: HomeAssistant, config_entry: MockConfigEntry
+) -> None:
+    """Test re-authenticating an account that uses two-factor authentication."""
+    result = await config_entry.start_reauth_flow(hass)
+    with patch(
+        "pyvesync.vesync.VeSync.login",
+        side_effect=_two_factor_required(TwoFactorAuthMethod.OTP),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user", CONF_PASSWORD: "new-password"},
+        )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "mfa_otp"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_CODE: "123456"}
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert config_entry.data == {
+        CONF_USERNAME: "user",
+        CONF_PASSWORD: "new-password",
+        **CREDENTIALS,
+    }
