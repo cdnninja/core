@@ -3,6 +3,7 @@
 import logging
 from typing import Any, TypeGuard
 
+from pyvesync import VeSync
 from pyvesync.base_devices import VeSyncHumidifier
 from pyvesync.base_devices.fan_base import VeSyncFanBase
 from pyvesync.base_devices.fryer_base import VeSyncFryer
@@ -13,7 +14,21 @@ from pyvesync.const import ProductTypes
 from pyvesync.devices.vesyncfan import VeSyncPedestalFan
 from pyvesync.devices.vesyncswitch import VeSyncWallSwitch
 
+from homeassistant.const import CONF_COUNTRY_CODE, CONF_TOKEN
+
+from .const import CONF_ACCOUNT_ID, CONF_REGION
+
 _LOGGER = logging.getLogger(__name__)
+
+
+def credentials_data(manager: VeSync) -> dict[str, str]:
+    """Return the login token of a logged in manager, to store in the entry."""
+    return {
+        CONF_TOKEN: manager.token,
+        CONF_ACCOUNT_ID: manager.account_id,
+        CONF_COUNTRY_CODE: manager.country_code,
+        CONF_REGION: manager.current_region,
+    }
 
 
 def rgetattr(obj: object, attr: str) -> object | str | None:

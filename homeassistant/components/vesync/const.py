@@ -1,6 +1,9 @@
 """Constants for VeSync Component."""
 
 DOMAIN = "vesync"
+
+CONF_ACCOUNT_ID = "account_id"
+CONF_REGION = "region"
 # Signal for new devices of one config entry, formatted with its entry ID
 VS_DISCOVERY = "vesync_discovery_{}"
 

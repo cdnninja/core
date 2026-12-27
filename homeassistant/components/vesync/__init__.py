@@ -15,7 +15,13 @@ from pyvesync.utils.errors import (
 )
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.const import (
+    CONF_COUNTRY_CODE,
+    CONF_PASSWORD,
+    CONF_TOKEN,
+    CONF_USERNAME,
+    Platform,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, entity_registry as er
@@ -24,7 +30,7 @@ from homeassistant.helpers.device_registry import AnyDeviceEntry
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, UPDATE_INTERVAL_DEVICES
+from .const import CONF_ACCOUNT_ID, CONF_REGION, DOMAIN, UPDATE_INTERVAL_DEVICES
 from .coordinator import VesyncConfigEntry, VeSyncDataCoordinator, async_add_new_devices
 from .services import async_setup_services
 
@@ -69,8 +75,17 @@ async def async_setup_entry(
         time_zone=time_zone,
         session=async_get_clientsession(hass),
     )
+    # Reuse the stored token instead of logging in on every start
+    if CONF_TOKEN in config_entry.data:
+        manager.set_credentials(
+            config_entry.data[CONF_TOKEN],
+            config_entry.data[CONF_ACCOUNT_ID],
+            config_entry.data[CONF_COUNTRY_CODE],
+            config_entry.data[CONF_REGION],
+        )
     try:
-        await manager.login()
+        if CONF_TOKEN not in config_entry.data:
+            await manager.login()
         await manager.update()
         await manager.check_firmware()
     except VeSyncLoginError as err:
@@ -92,6 +107,7 @@ async def async_setup_entry(
         ) from err
 
     config_entry.runtime_data = VeSyncDataCoordinator(hass, config_entry, manager)
+    config_entry.runtime_data.async_store_credentials()
 
     # Complete version migration now that we have the account_id
     if config_entry.minor_version == 2:

@@ -14,6 +14,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .common import credentials_data
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,8 +42,8 @@ class VeSyncFlowHandler(ConfigFlow, domain=DOMAIN):
             errors=errors or {},
         )
 
-    async def _async_try_login(self, username: str, password: str) -> str | None:
-        """Log in to VeSync and return the account ID, or None on failure."""
+    async def _async_try_login(self, username: str, password: str) -> VeSync | None:
+        """Log in to VeSync and return the logged in manager, or None on failure."""
         manager = VeSync(
             username,
             password,
@@ -54,7 +55,7 @@ class VeSyncFlowHandler(ConfigFlow, domain=DOMAIN):
         except VeSyncError as e:
             _LOGGER.error("VeSync login failed: %s", str(e))
             return None
-        return manager.account_id
+        return manager
 
     @override
     async def async_step_user(
@@ -68,15 +69,19 @@ class VeSyncFlowHandler(ConfigFlow, domain=DOMAIN):
         username = user_input[CONF_USERNAME]
         password = user_input[CONF_PASSWORD]
 
-        if (account_id := await self._async_try_login(username, password)) is None:
+        if (manager := await self._async_try_login(username, password)) is None:
             return self._show_form(errors={"base": "invalid_auth"})
 
-        await self.async_set_unique_id(account_id)
+        await self.async_set_unique_id(manager.account_id)
         self._abort_if_unique_id_configured()
 
         return self.async_create_entry(
             title=username,
-            data={CONF_USERNAME: username, CONF_PASSWORD: password},
+            data={
+                CONF_USERNAME: username,
+                CONF_PASSWORD: password,
+                **credentials_data(manager),
+            },
         )
 
     async def async_step_reauth(
@@ -122,6 +127,7 @@ class VeSyncFlowHandler(ConfigFlow, domain=DOMAIN):
                 data_updates={
                     CONF_USERNAME: username,
                     CONF_PASSWORD: password,
+                    **credentials_data(manager),
                 },
             )
 
@@ -146,19 +152,22 @@ class VeSyncFlowHandler(ConfigFlow, domain=DOMAIN):
                 and user_input[CONF_USERNAME] != reconfigure_entry.data[CONF_USERNAME]
             ):
                 return self.async_abort(reason="unique_id_mismatch")
-            account_id = await self._async_try_login(
+            manager = await self._async_try_login(
                 user_input[CONF_USERNAME], user_input[CONF_PASSWORD]
             )
-            if account_id is None:
+            if manager is None:
                 errors["base"] = "invalid_auth"
             else:
+                account_id = manager.account_id
                 await self.async_set_unique_id(account_id)
                 if reconfigure_entry.unique_id:
                     self._abort_if_unique_id_mismatch()
                 else:
                     self._abort_if_unique_id_configured()
                 return self.async_update_reload_and_abort(
-                    reconfigure_entry, unique_id=account_id, data_updates=user_input
+                    reconfigure_entry,
+                    unique_id=account_id,
+                    data_updates={**user_input, **credentials_data(manager)},
                 )
 
         return self.async_show_form(

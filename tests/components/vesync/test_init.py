@@ -20,12 +20,20 @@ from pyvesync.utils.errors import (
 
 from homeassistant.components.vesync import async_remove_config_entry_device
 from homeassistant.components.vesync.const import (
+    CONF_ACCOUNT_ID,
+    CONF_REGION,
     DOMAIN,
     UPDATE_INTERVAL_DEVICES,
     VS_DISCOVERY,
 )
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry, ConfigEntryState
-from homeassistant.const import Platform
+from homeassistant.const import (
+    CONF_COUNTRY_CODE,
+    CONF_PASSWORD,
+    CONF_TOKEN,
+    CONF_USERNAME,
+    Platform,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -108,6 +116,52 @@ async def test_async_setup_entry__no_devices(
         ]
 
     assert manager.login.call_count == 1
+
+
+async def test_async_setup_entry_stores_token(
+    hass: HomeAssistant, config_entry: ConfigEntry, manager: VeSync
+) -> None:
+    """Test the token of the first login is stored in the entry."""
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert manager.login.call_count == 1
+    assert config_entry.data == {
+        CONF_USERNAME: "user",
+        CONF_PASSWORD: "pass",
+        CONF_TOKEN: "TESTTOKEN",
+        CONF_ACCOUNT_ID: "account_id",
+        CONF_COUNTRY_CODE: "US",
+        CONF_REGION: "US",
+    }
+
+
+async def test_async_setup_entry_with_stored_token(
+    hass: HomeAssistant, manager: VeSync
+) -> None:
+    """Test setup reuses the stored token instead of logging in."""
+    data = {
+        CONF_USERNAME: "user",
+        CONF_PASSWORD: "pass",
+        CONF_TOKEN: "TESTTOKEN",
+        CONF_ACCOUNT_ID: "account_id",
+        CONF_COUNTRY_CODE: "US",
+        CONF_REGION: "US",
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=data, unique_id="account_id", minor_version=3
+    )
+    entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    manager.set_credentials.assert_called_once_with(
+        "TESTTOKEN", "account_id", "US", "US"
+    )
+    assert manager.login.call_count == 0
+    assert entry.data == data
 
 
 async def test_async_setup_entry__loads_fans(

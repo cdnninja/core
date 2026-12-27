@@ -139,6 +139,9 @@ def manager_fixture():
     mock_vesync._dev_list = devices._devices
 
     mock_vesync.account_id = "account_id"
+    mock_vesync.token = "TESTTOKEN"
+    mock_vesync.country_code = "US"
+    mock_vesync.current_region = "US"
     mock_vesync.time_zone = "America/New_York"
 
     with patch("homeassistant.components.vesync.VeSync", return_value=mock_vesync):

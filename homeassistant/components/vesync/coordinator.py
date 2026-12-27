@@ -11,11 +11,12 @@ from pyvesync.base_devices import VeSyncBaseDevice
 from pyvesync.utils.errors import VeSyncError, VeSyncLoginError
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .common import credentials_data
 from .const import (
     DOMAIN,
     UPDATE_INTERVAL,
@@ -100,6 +101,16 @@ class VeSyncDataCoordinator(DataUpdateCoordinator[None]):
         """Test if the firmware check interval has been exceeded."""
         return time.time() - self.firmware_update_time >= UPDATE_INTERVAL_FIRMWARE
 
+    @callback
+    def async_store_credentials(self) -> None:
+        """Store the token in the entry when a login renewed it."""
+        credentials = credentials_data(self.manager)
+        entry_data = self.config_entry.data
+        if any(entry_data.get(key) != value for key, value in credentials.items()):
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data={**entry_data, **credentials}
+            )
+
     @override
     async def _async_update_data(self) -> None:
         """Fetch data from API endpoint."""
@@ -122,3 +133,4 @@ class VeSyncDataCoordinator(DataUpdateCoordinator[None]):
             raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="update_failed"
             ) from err
+        self.async_store_credentials()

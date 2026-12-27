@@ -16,6 +16,7 @@ from homeassistant.components.vesync.const import (
 )
 from homeassistant.components.vesync.coordinator import VeSyncDataCoordinator
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
+from homeassistant.const import CONF_TOKEN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -107,3 +108,23 @@ async def test_reauth_started_on_login_error(
     flows = list(config_entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
     assert len(flows) == 1
     assert flows[0]["step_id"] == "reauth_confirm"
+
+
+async def test_renewed_token_stored(
+    hass: HomeAssistant,
+    config_entry: ConfigEntry,
+    manager: VeSync,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test a token renewed while polling is stored in the entry."""
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    config_entry.runtime_data.async_add_listener(lambda: None)
+    assert config_entry.data[CONF_TOKEN] == "TESTTOKEN"
+
+    manager.token = "NEWTOKEN"
+    freezer.tick(timedelta(seconds=UPDATE_INTERVAL))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert config_entry.data[CONF_TOKEN] == "NEWTOKEN"
