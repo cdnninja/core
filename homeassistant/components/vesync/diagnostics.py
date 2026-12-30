@@ -1,19 +1,20 @@
 """Diagnostics support for VeSync."""
 
-from typing import Any, cast
+from typing import Any
 
 from pyvesync import VeSync
+from pyvesync.base_devices import VeSyncBaseDevice
 
-from homeassistant.components.diagnostics import REDACTED
+from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import AnyDeviceEntry
 
 from .common import device_id
 from .const import DOMAIN
 from .coordinator import VesyncConfigEntry
 
-KEYS_TO_REDACT = {"manager", "uuid", "mac_id"}
+# Thermostat routines have names chosen by the user
+TO_REDACT = {"routines"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -33,7 +34,7 @@ async def async_get_config_entry_diagnostics(
             "switch_count": len(manager.devices.switches),
             "timezone": manager.time_zone,
         },
-        "devices": [_redact_device_values(device) for device in manager.devices],
+        "devices": [_device_as_dict(device) for device in manager.devices],
     }
 
 
@@ -48,68 +49,33 @@ async def async_get_device_diagnostics(
         dev for dev in manager.devices if device_id(dev) == vesync_device_id
     )
 
-    # Base device information, without sensitive information.
-    data = _redact_device_values(vesync_device)
+    return _device_as_dict(vesync_device)
 
-    data["home_assistant"] = {
-        "name": device.name,
-        "name_by_user": device.name_by_user,
-        "disabled": device.disabled,
-        "disabled_by": device.disabled_by,
-        "entities": [],
+
+def _device_as_dict(device: VeSyncBaseDevice[Any]) -> dict[str, Any]:
+    """Return the values of a VeSync device that are safe to share.
+
+    Names, identifiers and raw API responses are left out on purpose.
+    """
+    response = device.last_response
+    return {
+        "device_type": device.device_type,
+        "product_type": device.product_type,
+        "type": device.type,
+        "sub_device_no": device.sub_device_no,
+        "config_module": device.config_module,
+        "connection_type": device.connection_type,
+        "device_region": device.device_region,
+        "current_firm_version": device.current_firm_version,
+        "latest_firm_version": device.latest_firm_version,
+        "features": device.features,
+        "last_response": {
+            "name": response.name,
+            "error_type": response.error_type,
+            "message": response.message,
+            "code": response.code,
+        }
+        if response
+        else None,
+        "state": async_redact_data(device.state.to_dict(), TO_REDACT),
     }
-
-    # Gather information how this VeSync device is represented in Home Assistant
-    entity_registry = er.async_get(hass)
-    hass_entities = er.async_entries_for_device(
-        entity_registry,
-        device_id=device.id,
-        include_disabled_entities=True,
-    )
-
-    for entity_entry in hass_entities:
-        state = hass.states.get(entity_entry.entity_id)
-        state_dict = None
-        if state:
-            state_dict = dict(state.as_dict())
-            # The context doesn't provide useful information in this case.
-            state_dict.pop("context", None)
-
-        cast(dict[str, Any], data["home_assistant"])["entities"].append(
-            {
-                "domain": entity_entry.domain,
-                "entity_id": entity_entry.entity_id,
-                "entity_category": entity_entry.entity_category,
-                "device_class": entity_entry.device_class,
-                "original_device_class": entity_entry.original_device_class,
-                "name": entity_entry.name,
-                "original_name": entity_entry.original_name,
-                "icon": entity_entry.icon,
-                "original_icon": entity_entry.original_icon,
-                "unit_of_measurement": entity_entry.unit_of_measurement,
-                "state": state_dict,
-                "disabled": entity_entry.disabled,
-                "disabled_by": entity_entry.disabled_by,
-            }
-        )
-
-    return data
-
-
-def _redact_device_values(obj: object) -> dict[str, str | dict[str, Any]]:
-    """Rebuild and redact values of a VeSync device."""
-    data: dict[str, str | dict[str, Any]] = {}
-    for key in dir(obj):
-        if key.startswith("_"):
-            # Skip private attributes
-            continue
-        if callable(getattr(obj, key)):
-            data[key] = "Method"
-        elif key == "state":
-            data[key] = _redact_device_values(getattr(obj, key))
-        elif key not in KEYS_TO_REDACT:
-            data[key] = getattr(obj, key)
-        else:
-            data[key] = REDACTED
-
-    return data
