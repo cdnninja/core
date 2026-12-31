@@ -166,7 +166,6 @@ FORBIDDEN_PACKAGE_EXCEPTIONS: dict[str, dict[str, set[str]]] = {
     "google_maps": {"locationsharinglib": {"coloredlogs"}},
     "harmony": {"aioharmony": {"async-timeout"}},
     "here_travel_time": {
-        "here-routing": {"async-timeout"},
         "here-transit": {"async-timeout"},
     },
     "hydrawise": {"gql": {"backoff"}},
